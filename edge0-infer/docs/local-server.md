@@ -82,6 +82,9 @@ until it is ready, and only then prints the `Listening:` line. It acts as a prox
   `edge0-strata/` directory beside an ancestor of the `edge0-infer` executable).
   `--strata-python <path>` selects its Python (default `.venv` inside it).
   `--strata-ready-timeout <seconds>` bounds the wait for it to load (default 1800).
+  `--strata-prefill <mode>` overrides the CUDA engine's prompt chunk setting: `auto`,
+  `auto:16384`, `auto:32768`, or a multiple of 256 from 256 to 32768. Omitted, it keeps
+  the launch template unchanged. Metal refuses this option.
   `--strata-arg <argument>` (repeatable) passes one word of edge0-strata's engine command
   line, appended in order after the launch template's arguments; an option the template
   already sets, `--max-context` (use `--context`) and an empty value are rejected before

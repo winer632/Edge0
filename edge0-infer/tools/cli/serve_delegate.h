@@ -112,6 +112,7 @@ struct LaunchOptions {
     std::string device = "cuda:0";  // "metal" or "cuda:<n>", the name /status and the launch log use
     int gpu = 0;
     std::optional<std::int64_t> context;
+    std::optional<std::string> strata_prefill;  // explicit CUDA prompt chunk override; unset keeps the template
     std::map<std::string, std::string> model_options;  // validated and completed with defaults
     std::vector<std::string> strata_args;  // engine command-line words appended after the template's args
     double ready_timeout = 1800;
@@ -154,6 +155,7 @@ struct CommonArgs {
     std::optional<std::string> prefill_device, strata_dir, python;
     std::map<std::string, std::string> model_options;
     std::optional<std::int64_t> context;
+    std::optional<std::string> strata_prefill;
     std::vector<std::string> strata_args;  // --strata-arg, in order
     double ready_timeout = 1800;
 };

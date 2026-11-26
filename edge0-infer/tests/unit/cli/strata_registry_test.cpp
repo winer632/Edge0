@@ -236,6 +236,39 @@ int main() {
         CHECK(given.strata_args.size() == 2);
     }
 
+    // Explicit prompt chunk tuning rewrites one argument without loosening --strata-arg's model guards.
+    {
+        for (const auto* value : {"auto", "auto:16384", "auto:32768", "256", "4096", "8192", "16384", "32768"}) {
+            CommonArgs given;
+            CHECK(common_argument("--strata-prefill", value, given));
+            CHECK(given.strata_prefill == value);
+            CHECK(throws_config([&] { common_argument("--strata-prefill", value, given); }, "only once"));
+        }
+        for (const auto* value : {"", "0", "255", "257", "32769", "65536", "-256", "8192.0", "auto:8192", "auto:65536", "x"}) {
+            CommonArgs given;
+            CHECK(throws_config([&] { common_argument("--strata-prefill", value, given); }, "--strata-prefill must be"));
+            CHECK(!given.strata_prefill);
+        }
+        LaunchOptions tuned = options;
+        tuned.device = "cuda:0";
+        tuned.strata_prefill = "auto:16384";
+        tuned.strata_args = {"--pool-workers", "12"};
+        const auto source = Json::parse(R"({"exe":"x","args":["--prefill","auto","--kv","int8"]})");
+        CHECK((expand_template(source, registration, tuned, Platform::posix)["args"] ==
+               Json::array({"--prefill", "auto:16384", "--kv", "int8", "--max-context", "8192", "--pool-workers", "12"})));
+        CHECK(source["args"][1] == "auto");
+        const auto missing = Json::parse(R"({"exe":"x","args":[]})");
+        CHECK((expand_template(missing, registration, tuned, Platform::posix)["args"] ==
+               Json::array({"--max-context", "8192", "--prefill", "auto:16384", "--pool-workers", "12"})));
+        for (const auto* malformed : {R"({"exe":"x","args":["--prefill"]})",
+                                      R"({"exe":"x","args":["--prefill","--kv","int8"]})",
+                                      R"({"exe":"x","args":["--prefill",false]})",
+                                      R"({"exe":"x","args":["--prefill","auto","--prefill","8192"]})"})
+            CHECK(throws_config([&] { expand_template(Json::parse(malformed), registration, tuned, Platform::posix); }, "ambiguous --prefill"));
+        tuned.device = "metal";
+        CHECK(throws_config([&] { expand_template(source, registration, tuned, Platform::macos); }, "only for CUDA"));
+    }
+
     // prepare: placeholders expand like every other field, a relative script is under the engine directory,
     // and the field is not part of the config handed to server.py.
     {

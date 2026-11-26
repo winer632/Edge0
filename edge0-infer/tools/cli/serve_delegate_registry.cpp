@@ -352,6 +352,18 @@ Json load_template(const fs::path& engine, const Registration& registration, con
     return value;
 }
 
+namespace {
+std::string validated_prefill(const std::string& value) {
+    if (value == "auto" || value == "auto:16384" || value == "auto:32768") return value;
+    if (!value.empty() && value.size() <= 5 && value.find_first_not_of("0123456789") == std::string::npos) {
+        const auto chunk = std::stoll(value);
+        if (chunk >= 256 && chunk <= 32768 && chunk % 256 == 0) return std::to_string(chunk);
+    }
+    throw ConfigError("invalid_argument: --strata-prefill must be auto, auto:16384, auto:32768, "
+                      "or a multiple of 256 from 256 to 32768");
+}
+}
+
 Json expand_template(const Json& config_template, const Registration& registration, const LaunchOptions& options, Platform platform,
                      std::vector<PrepareStep>* prepare) {
     const auto du = options.model_options.at("du");
@@ -417,6 +429,22 @@ Json expand_template(const Json& config_template, const Registration& registrati
             if (args[i] == "--max-context") { args[i + 1] = std::to_string(*options.context); replaced = true; }
         if (!replaced) { args.push_back("--max-context"); args.push_back(std::to_string(*options.context)); }
     }
+    if (options.strata_prefill) {
+        if (options.device == "metal")
+            throw ConfigError("invalid_argument: --strata-prefill is available only for CUDA delegated models");
+        const auto mode = validated_prefill(*options.strata_prefill);
+        auto& arguments = config["args"];
+        bool replaced = false;
+        for (std::size_t i = 0; i < arguments.size(); ++i) {
+            if (arguments[i] != "--prefill") continue;
+            if (replaced || i + 1 >= arguments.size() || !arguments[i + 1].is_string() ||
+                arguments[i + 1].get<std::string>().rfind("--", 0) == 0)
+                throw ConfigError("edge0-strata configuration template has an ambiguous --prefill argument");
+            arguments[++i] = mode;
+            replaced = true;
+        }
+        if (!replaced) { arguments.push_back("--prefill"); arguments.push_back(mode); }
+    }
     // Machine tuning for the engine, given word by word. Only options ("--...") are compared, so a value that
     // equals one of the template's values is passed on; the template's model settings cannot be overridden.
     auto& args = config["args"];
@@ -464,6 +492,11 @@ bool common_argument(const std::string& key, const std::string& value, CommonArg
     else if (key == "--alias") args.alias = value;
     else if (key == "--strata-dir") args.strata_dir = value;
     else if (key == "--strata-python") args.python = value;
+    else if (key == "--strata-prefill") {
+        if (args.strata_prefill)
+            throw ConfigError("invalid_argument: --strata-prefill may be specified only once");
+        args.strata_prefill = validated_prefill(value);
+    }
     else if (key == "--strata-arg") {
         if (value.empty()) throw ConfigError("invalid_argument: --strata-arg needs a value");
         args.strata_args.push_back(value);
@@ -496,6 +529,8 @@ LaunchOptions resolve(const CommonArgs& args, const Match& match, const fs::path
     const auto parsed = parse_device(args.device.value_or(default_device(platform)), platform);
     options.device = parsed.name;
     options.gpu = parsed.gpu;
+    if (args.strata_prefill && parsed.name == "metal")
+        throw ConfigError("invalid_argument: --strata-prefill is available only for CUDA delegated models");
     if (args.prefill_device) {
         if (parsed.name == "metal") {
             if (parse_device(*args.prefill_device, platform).name != parsed.name)
@@ -519,6 +554,7 @@ LaunchOptions resolve(const CommonArgs& args, const Match& match, const fs::path
     options.experts = match.experts;
     options.alias = args.alias.empty() ? match.registration->id : args.alias;
     options.context = args.context;
+    options.strata_prefill = args.strata_prefill;
     options.strata_args = args.strata_args;
     options.ready_timeout = args.ready_timeout;
     options.strata_dir = locate_engine(args.strata_dir, executable);

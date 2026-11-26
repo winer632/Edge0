@@ -805,6 +805,12 @@ def parameters(cli, root):
     assert config['env']['STRATA_LATENT_DENSE'] == str(model / f'latent_dense_{default_du}.bin')
     assert config['env']['STRATA_LATENT_DENSE_FMT'] == default_du[1:]
     assert config['args'] == ['--pack', str(model), '--ple-io', 'direct', '--max-context', '131072']
+    if not mac:
+        tuned = config_of(['--strata-prefill', 'auto:16384'])
+        assert tuned['args'][-2:] == ['--prefill', 'auto:16384'], tuned['args']
+        assert tuned['args'].count('--prefill') == 1
+        tuned = config_of(['--strata-prefill', '4096', '--context', '65536'])
+        assert tuned['args'] == ['--pack', str(model), '--ple-io', 'direct', '--max-context', '65536', '--prefill', '4096']
     assert Path(config['exe']) == engine / 'build' / ('strata.exe' if os.name == 'nt' else 'strata') and config['cwd'] == str(engine)
     if mac:
         config = config_of(['--device', 'metal', '--context', '8192', '--alias', 'big'])
@@ -838,7 +844,13 @@ def parameters(cli, root):
                                 text=True, env=environment(record), timeout=60)
         assert result.returncode == 2 and message in result.stderr, (extra, result.stderr)
         assert not record.exists(), ('a process was started', extra)
-    print('PASS parameters: cuda devices, model options, context and alias reach the config; other options rejected first')
+    for bad in ('0', '257', '65536', 'auto:4096'):
+        record = root / f'o-bad-prefill-{bad.replace(":", "-")}'
+        result = subprocess.run([str(cli), 'serve', '--model', str(model), *strata_args(engine), '--strata-prefill', bad],
+                                capture_output=True, text=True, env=environment(record), timeout=60)
+        assert result.returncode == 2 and '--strata-prefill must be' in result.stderr
+        assert not record.exists(), 'invalid prefill option started an engine'
+    print('PASS parameters: devices, model options, context, alias and validated prefill override; other options rejected first')
 
 
 # Machine tuning words for the engine, one per --strata-arg; '-x' and 'direct' check that values are passed on as given.

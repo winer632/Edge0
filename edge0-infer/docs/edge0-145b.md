@@ -95,9 +95,16 @@ The commands are those of the native chat (`/file`, `"""`, `/think on|off`, `/ne
 | `--model-option du=` | `q8` or `q4` | `q8` |
 | `--model-option ple-io=` | `direct` (read the embedding table from disk as needed) or `ram` (load it into memory; to keep it locked there, raise the locked-memory limit, e.g. `ulimit -l unlimited`) | `direct` |
 | `--context` | tokens | 131072 (`32768` on macOS) |
+| `--strata-prefill` | CUDA only: `auto`, `auto:16384`, `auto:32768`, or a multiple of 256 in 256..32768 | launch template's setting |
 | `--strata-arg` | one word of edge0-strata's engine command line; repeat it for each word, e.g. `--strata-arg --pool-workers --strata-arg 24` | none |
 
-On Linux and Windows the model settings (automatic expert cache and prefill, speculative decoding, and int8 KV cache) are in `edge0-strata/edge0/models/edge0-145b.json`. On macOS the same settings, with the limits below, are in `edge0-145b-metal.json`. CPU worker count, PCIe mode and fraction, VRAM reserve, and KV residency use the engine's defaults unless given with `--strata-arg`. This is meant for tuning to one machine, for example:
+On Linux and Windows the model settings (automatic expert cache and prefill, speculative decoding, and int8 KV cache) are in `edge0-strata/edge0/models/edge0-145b.json`. On macOS the same settings, with the limits below, are in `edge0-145b-metal.json`. CPU worker count, PCIe mode and fraction, VRAM reserve, and KV residency use the engine's defaults unless given with `--strata-arg`. These options tune the engine for one machine.
+
+On CUDA, `--strata-prefill auto:16384` overrides the template's `--prefill` value without editing the model or engine configuration. `auto:N` raises the automatic planner's ceiling; it does not guarantee that every request uses N-token chunks. A fixed number requests that chunk size, subject to the engine's memory checks. The default remains unchanged. Larger chunks are a tuning choice, not a general speed guarantee. Metal rejects this option before starting the engine.
+
+Use [the isolated TTFT benchmark](../tools/bench_ttft.py) to compare configurations with identical synthetic inputs, no prefix reuse, and an idle model. See [the GB10 tuning guide](../../docs/benchmarks/gb10-prefill-tuning.md) for the measured configuration and regression checks.
+
+For example:
 
 ```sh
 build/cpu/bin/edge0-infer serve --model "$EDGE0_145B" \

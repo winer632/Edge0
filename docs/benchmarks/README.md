@@ -11,3 +11,6 @@ memory and storage type in
 
 The speed and quality of edge0-145b and edge0-120b, which run on edge0-strata, are on their
 [model page](../models/edge0-145b.md).
+
+For the delegated CUDA engine on DGX Spark, see the opt-in
+[GB10 prefill tuning recipe and paired TTFT protocol](gb10-prefill-tuning.md).
