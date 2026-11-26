@@ -53,6 +53,14 @@ class IsolationTests(unittest.TestCase):
         self.sample['timings'] = {}
         self.assertTrue(any('reuse' in e for e in self.errors()))
 
+    def test_prefix_benchmark_accepts_valid_reuse_but_still_checks_isolation(self):
+        self.sample['usage']['prompt_tokens_details']['cached_tokens'] = 900
+        self.assertEqual(bench.isolation_errors(self.before, self.after, self.sample, 1024, 256,
+            allow_prefix_reuse=True), [])
+        self.after['recent_requests'].insert(0, record('other', 429))
+        self.assertTrue(bench.isolation_errors(self.before, self.after, self.sample, 1024, 256,
+            allow_prefix_reuse=True))
+
 
 class StreamingTests(unittest.TestCase):
     def test_empty_deltas_keepalives_usage_and_done(self):
@@ -80,10 +88,14 @@ class StreamingTests(unittest.TestCase):
         worker.start()
         try:
             client = bench.Client(f'http://127.0.0.1:{server.server_port}/v1', 'fixture-token', 'fixture', 10)
-            result = client.chat([{'role': 'user', 'content': 'hi'}], 32)
+            content = []
+            result = client.chat([{'role': 'user', 'content': 'hi'}], 32,
+                                strata_prefix={'messages': 1}, on_content=content.append)
             self.assertIsNotNone(result['ttft_s'])
             self.assertEqual(result['decode_tps'], 25.0)
             self.assertNotIn('text', result)
+            self.assertEqual(content, ['hello'])
+            self.assertEqual(seen[0]['strata_prefix'], {'messages': 1})
             self.assertFalse(seen[0]['chat_template_kwargs']['enable_thinking'])
             self.assertTrue(seen[0]['stream_options']['include_usage'])
         finally:

@@ -10013,8 +10013,19 @@ int main(int argc, char** argv) {
                     if (loan) continue;
                     const int dev = i == 0 ? -1 : stages[i - 1]->dev;
                     const strata::core::OnDevice on(dev);
-                    size_t fb = 0, tb = 0;
-                    cudaMemGetInfo(&fb, &tb);
+                    size_t raw_free = 0, total = 0;
+                    cudaMemGetInfo(&raw_free, &total);
+                    // The cache already uses the UMA-aware budget. Use it for owned prompt buffers too:
+                    // cudaMemGetInfo omits reclaimable clean file-cache pages on GB10. Keep the host/cgroup
+                    // cap, library headroom and existing allocation-failure fallback. Kernels are unchanged.
+                    size_t fb = strata::core::device_free_bytes();
+                    if (fb > raw_free) {
+                        if (const auto host = strata::core::sample_host_memory())
+                            fb = std::min(fb, (size_t) host->available);
+                        std::fprintf(stderr, "strata serve: owned prompt workspace budget: %lld MiB available "
+                                             "including reclaimable UMA pages (%lld MiB reported by CUDA)\n",
+                                     (long long) (fb >> 20), (long long) (raw_free >> 20));
+                    }
                     const int64_t need = (int64_t) strata::prefill::Prefill::bytes_needed(g, i == 0 ? ss : stages[i - 1]->ss, c, srcp != nullptr);
                     if (need + kHeadroom > (int64_t) fb) {
                         dev_out = dev < 0 ? 0 : dev; need_out = need; free_out = (int64_t) fb;

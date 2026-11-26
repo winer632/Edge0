@@ -3,6 +3,7 @@
 #include "tools/cli/serve_delegate.h"
 #include "tools/cli/serve_delegate_status.h"
 #include "tests/support/check.h"
+#include <algorithm>
 #include <fstream>
 #include <cstdlib>
 #include <limits>
@@ -267,6 +268,40 @@ int main() {
             CHECK(throws_config([&] { expand_template(Json::parse(malformed), registration, tuned, Platform::posix); }, "ambiguous --prefill"));
         tuned.device = "metal";
         CHECK(throws_config([&] { expand_template(source, registration, tuned, Platform::macos); }, "only for CUDA"));
+    }
+
+    // Separate workspaces cannot silently downgrade auto to the engine's 2048-token fallback.
+    {
+        LaunchOptions tuned = options;
+        tuned.device = "cuda:0";
+        tuned.strata_workspace = "separate";
+        tuned.strata_prefix_cache = "auto";
+        const auto source = Json::parse(R"({"exe":"x","args":["--prefill","auto"]})");
+        CHECK(throws_config([&] { expand_template(source, registration, tuned, Platform::posix); }, "requires a fixed"));
+        tuned.strata_prefill = "16384";
+        const auto result = expand_template(source, registration, tuned, Platform::posix);
+        CHECK(result["auto_prefix_min_tokens"] == 8192);
+        CHECK(std::count(result["args"].begin(), result["args"].end(), Json("--no-prefill-borrow")) == 1);
+        tuned.strata_workspace = "borrow";
+        tuned.strata_prefix_cache = "off";
+        const auto separate = Json::parse(R"({"exe":"x","args":["--prefill","4096","--no-prefill-borrow"]})");
+        const auto borrowed = expand_template(separate, registration, tuned, Platform::posix);
+        CHECK(std::count(borrowed["args"].begin(), borrowed["args"].end(), Json("--no-prefill-borrow")) == 0);
+        CHECK(borrowed["auto_prefix_min_tokens"] == 0);
+        tuned.strata_prefix_cache = "auto";
+        tuned.strata_args = {"--prompt-cache", "0"};
+        CHECK(throws_config([&] { expand_template(source, registration, tuned, Platform::posix); }, "at least 3"));
+        tuned.strata_args = {"--no-prefill-borrow"};
+        CHECK(throws_config([&] { expand_template(source, registration, tuned, Platform::posix); }, "conflicting"));
+        tuned.strata_args.clear();
+        tuned.device = "metal";
+        CHECK(throws_config([&] { expand_template(source, registration, tuned, Platform::macos); }, "only for CUDA"));
+        for (const auto* key : {"--strata-prefill-workspace", "--strata-prefix-cache"}) {
+            CommonArgs parsed;
+            CHECK(throws_config([&] { common_argument(key, "invalid", parsed); }, "must be"));
+            CHECK(common_argument(key, std::string(key) == "--strata-prefix-cache" ? "auto" : "separate", parsed));
+            CHECK(throws_config([&] { common_argument(key, "auto", parsed); }, "only once"));
+        }
     }
 
     // prepare: placeholders expand like every other field, a relative script is under the engine directory,

@@ -4223,6 +4223,7 @@ class Service:
         self.answer_room = True                       # 0.1.45: see ANSWER_ROOM_MIN_CAP (the config's "answer_room": false turns it off)
         self.reasoning_close_retry = False            # #1053 (opt-in): close the thinking once when a reply ends inside it
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
+        self.auto_prefix_min_tokens = 0              # opt-in: pin a long text prefix before a short final user message
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
         self.model_arch = None                        # the config's family ("qwen4exp", "qwen35moe"): None = no model-card defaults
@@ -5370,7 +5371,27 @@ class Service:
                 req["strata_prefix"] = {"messages": lead}
         if req is not None and req.get("strata_prefix") is not None:
             req["strata_prefix"] = self.resolve_prefix(req["strata_prefix"], messages, tools, kwargs, ids, bool(images) or ds_pics)
+        elif req is not None and req.get("strata_checkpoint") is not False:
+            prefix = self.automatic_prefix(messages, tools, kwargs, ids, bool(images) or ds_pics)
+            if prefix:
+                req["strata_prefix"] = prefix
         return ids, kwargs.get("enable_thinking", True) is not False, max_new
+
+    def automatic_prefix(self, messages, tools, kwargs, ids, has_images=False) -> dict:
+        """Pin an existing token prefix, without editing messages or their rendered ids. Exact engine prefix checks
+        still decide reuse. One pinned prefix per engine, within its existing bounded checkpoint budget."""
+        minimum = self.auto_prefix_min_tokens
+        if (not minimum or has_images or len(ids) < minimum or len(messages) < 2 or
+                messages[-1].get("role") != "user"):
+            return {}
+        prefix = self.resolve_prefix({"messages": len(messages) - 1}, messages, tools, kwargs, ids)
+        n = prefix.get("tokens", 0)
+        return prefix if n >= minimum and 0 < len(ids) - n <= 1024 else {}
+
+    def set_auto_prefix_min_tokens(self, value):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0 or 0 < value < 8192:
+            raise ValueError('auto_prefix_min_tokens must be 0 (off) or an integer of at least 8192')
+        self.auto_prefix_min_tokens = value
 
     @staticmethod
     def deepseek_shared_start(messages) -> int:
@@ -9411,6 +9432,13 @@ def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> in
                   "Chat settings shared with other apps, can set its own)", flush=True)
     svc.codex_thread_titles = cfg.get("codex_thread_titles") is True    # #923: opt-in, off by default
     svc.codex_compaction_cache = cfg.get("codex_compaction_cache") is True   # #924: opt-in, off by default
+    try:
+        svc.set_auto_prefix_min_tokens(cfg.get("auto_prefix_min_tokens", 0))
+    except ValueError as e:
+        raise SystemExit(f"[strata] config {e}")
+    if svc.auto_prefix_min_tokens:
+        print(f"[strata] automatic text prefix checkpoints on: minimum {svc.auto_prefix_min_tokens} tokens, "
+              "final user suffix at most 1024 tokens; explicit strata_prefix takes priority", flush=True)
     try:
         svc.set_aliases(cfg.get("aliases"))             # #297: other names the model answers to
     except ValueError as e:

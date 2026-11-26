@@ -1761,6 +1761,76 @@ class SharedPrefix(unittest.TestCase):
         self.assertEqual(ids, self.svc.prepare(self.MSGS, None, {}, 16)[0])
 
 
+class AutomaticSharedPrefix(unittest.TestCase):
+    def setUp(self):
+        tok = ByteTokenizer()
+        self.svc = Service(MockEngine(tok, "ok", max_context=32768), tok,
+                           ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.messages = [{"role": "system", "content": "Answer using the reference."},
+                         {"role": "user", "content": "REFERENCE " * 1000},
+                         {"role": "user", "content": "Which word repeats?"}]
+
+    def test_opt_in_pins_exact_boundary_without_changing_prompt(self):
+        before = self.svc.prepare(self.messages, None, {}, 16)[0]
+        req = {"temperature": 0}
+        self.svc.set_auto_prefix_min_tokens(8192)
+        ids = self.svc.prepare(self.messages, None, {}, 16, req=req)[0]
+        expected = self.svc.resolve_prefix({"messages": 2}, self.messages, None, {}, ids)
+        self.assertEqual(req["strata_prefix"], expected)
+        self.assertEqual(ids, before)
+        self.assertGreaterEqual(expected["tokens"], 8192)
+
+    def test_default_is_off(self):
+        req = {}
+        self.svc.prepare(self.messages, None, {}, 16, req=req)
+        self.assertNotIn("strata_prefix", req)
+
+    def test_explicit_prefix_wins(self):
+        self.svc.set_auto_prefix_min_tokens(8192)
+        req = {"strata_prefix": {"tokens": 64}}
+        self.svc.prepare(self.messages, None, {}, 16, req=req)
+        self.assertEqual(req["strata_prefix"], {"tokens": 64})
+
+    def test_one_shot_request_does_not_automatically_pin(self):
+        self.svc.set_auto_prefix_min_tokens(8192)
+        req = {"strata_checkpoint": False}
+        self.svc.prepare(self.messages, None, {}, 16, req=req)
+        self.assertNotIn("strata_prefix", req)
+
+    def test_short_prefix_and_long_tail_are_not_pinned(self):
+        self.svc.set_auto_prefix_min_tokens(8192)
+        for messages in ([self.messages[0], self.messages[-1]],
+                         self.messages[:-1] + [{"role": "user", "content": "q" * 1200}]):
+            req = {}
+            self.svc.prepare(messages, None, {}, 16, req=req)
+            self.assertNotIn("strata_prefix", req)
+
+    def test_images_and_assistant_continuations_are_not_pinned(self):
+        self.svc.set_auto_prefix_min_tokens(8192)
+        ids = self.svc.prepare(self.messages, None, {}, 16)[0]
+        self.assertEqual(self.svc.automatic_prefix(self.messages, None, {}, ids, has_images=True), {})
+        messages = self.messages[:-1] + [{"role": "assistant", "content": "Continue"}]
+        req = {}
+        self.svc.prepare(messages, None, {}, 16, req=req)
+        self.assertNotIn("strata_prefix", req)
+
+    def test_different_documents_keep_their_own_token_prefixes(self):
+        self.svc.set_auto_prefix_min_tokens(8192)
+        a, b = {}, {}
+        first = self.svc.prepare(self.messages, None, {}, 16, req=a)[0]
+        other = [self.messages[0], {"role": "user", "content": "DIFFERENT " * 1000}, self.messages[-1]]
+        second = self.svc.prepare(other, None, {}, 16, req=b)[0]
+        self.assertNotEqual(first[:a["strata_prefix"]["tokens"]], second[:b["strata_prefix"]["tokens"]])
+
+    def test_configuration_is_validated(self):
+        for value in (True, False, -1, 1, 8191, 8192.0, "8192", None):
+            with self.assertRaises(ValueError):
+                self.svc.set_auto_prefix_min_tokens(value)
+        for value in (0, 8192, 16384):
+            self.svc.set_auto_prefix_min_tokens(value)
+            self.assertEqual(self.svc.auto_prefix_min_tokens, value)
+
+
 class GpuChoice(unittest.TestCase):
     """Issue #51: the config's \"gpu\" reaches the engine as CUDA_VISIBLE_DEVICES, numbered like nvidia-smi."""
 

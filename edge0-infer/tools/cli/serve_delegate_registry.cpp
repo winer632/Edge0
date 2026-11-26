@@ -445,6 +445,30 @@ Json expand_template(const Json& config_template, const Registration& registrati
         }
         if (!replaced) { arguments.push_back("--prefill"); arguments.push_back(mode); }
     }
+    if (options.strata_workspace) {
+        if (options.device == "metal")
+            throw ConfigError("invalid_argument: --strata-prefill-workspace is available only for CUDA delegated models");
+        auto& arguments = config["args"];
+        const auto& mode = *options.strata_workspace;
+        if (mode != "borrow" && mode != "separate")
+            throw ConfigError("invalid_argument: --strata-prefill-workspace must be borrow or separate");
+        Json rewritten = Json::array();
+        int count = 0;
+        for (const auto& word : arguments) {
+            if (word == "--no-prefill-borrow") { ++count; continue; }
+            rewritten.push_back(word);
+        }
+        if (count > 1) throw ConfigError("edge0-strata configuration template has repeated --no-prefill-borrow");
+        if (mode == "separate") rewritten.push_back("--no-prefill-borrow");
+        arguments = std::move(rewritten);
+    }
+    if (options.strata_prefix_cache) {
+        if (options.device == "metal")
+            throw ConfigError("invalid_argument: --strata-prefix-cache is available only for CUDA delegated models");
+        if (*options.strata_prefix_cache != "auto" && *options.strata_prefix_cache != "off")
+            throw ConfigError("invalid_argument: --strata-prefix-cache must be off or auto");
+        config["auto_prefix_min_tokens"] = *options.strata_prefix_cache == "auto" ? 8192 : 0;
+    }
     // Machine tuning for the engine, given word by word. Only options ("--...") are compared, so a value that
     // equals one of the template's values is passed on; the template's model settings cannot be overridden.
     auto& args = config["args"];
@@ -454,6 +478,30 @@ Json expand_template(const Json& config_template, const Registration& registrati
         if (word.rfind("--", 0) == 0 && std::find(template_args.begin(), template_args.end(), word) != template_args.end())
             throw ConfigError("invalid_argument: --strata-arg " + word + ": set by the launch template");
         args.push_back(word);
+    }
+    if (options.strata_workspace || options.strata_prefix_cache) {
+        // Reject the engine's silent auto -> 2048 fallback before allocating any model memory.
+        std::string prefill;
+        int prefill_count = 0, separate_count = 0, cache_count = 0;
+        std::string cache = "6";  // the CUDA engine's bounded checkpoint default
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (args[i] == "--no-prefill-borrow") ++separate_count;
+            if (args[i] == "--prefill" || args[i] == "--prompt-cache") {
+                const bool pf = args[i] == "--prefill";
+                if (i + 1 >= args.size() || !args[i + 1].is_string())
+                    throw ConfigError("invalid_argument: malformed prefill or prompt-cache argument");
+                if (pf) { ++prefill_count; prefill = args[++i].get<std::string>(); }
+                else { ++cache_count; cache = args[++i].get<std::string>(); }
+            }
+        }
+        if (separate_count > 1 || (options.strata_workspace == "borrow" && separate_count))
+            throw ConfigError("invalid_argument: conflicting prefill workspace arguments");
+        if (separate_count && (prefill_count != 1 || prefill.empty() || prefill.find_first_not_of("0123456789") != std::string::npos))
+            throw ConfigError("invalid_argument: separate prefill workspace requires a fixed --strata-prefill N; auto falls back to 2048");
+        if (separate_count) validated_prefill(prefill);
+        if (options.strata_prefix_cache == "auto" && (cache_count > 1 || cache.empty() || cache.size() > 9 ||
+                cache.find_first_not_of("0123456789") != std::string::npos || std::stoll(cache) < 3))
+            throw ConfigError("invalid_argument: automatic prefix caching requires --prompt-cache of at least 3");
     }
     // `prepare` is carried out by edge0-infer before the server starts. It is not part of the server's config.
     std::vector<PrepareStep> steps;
@@ -497,6 +545,13 @@ bool common_argument(const std::string& key, const std::string& value, CommonArg
             throw ConfigError("invalid_argument: --strata-prefill may be specified only once");
         args.strata_prefill = validated_prefill(value);
     }
+    else if (key == "--strata-prefill-workspace" || key == "--strata-prefix-cache") {
+        auto& field = key == "--strata-prefix-cache" ? args.strata_prefix_cache : args.strata_workspace;
+        if (field) throw ConfigError("invalid_argument: " + key + " may be specified only once");
+        const bool valid = key == "--strata-prefix-cache" ? (value == "off" || value == "auto") : (value == "borrow" || value == "separate");
+        if (!valid) throw ConfigError("invalid_argument: " + key + (key == "--strata-prefix-cache" ? " must be off or auto" : " must be borrow or separate"));
+        field = value;
+    }
     else if (key == "--strata-arg") {
         if (value.empty()) throw ConfigError("invalid_argument: --strata-arg needs a value");
         args.strata_args.push_back(value);
@@ -531,6 +586,8 @@ LaunchOptions resolve(const CommonArgs& args, const Match& match, const fs::path
     options.gpu = parsed.gpu;
     if (args.strata_prefill && parsed.name == "metal")
         throw ConfigError("invalid_argument: --strata-prefill is available only for CUDA delegated models");
+    if ((args.strata_workspace || args.strata_prefix_cache) && parsed.name == "metal")
+        throw ConfigError("invalid_argument: prefill workspace and prefix cache overrides are available only for CUDA delegated models");
     if (args.prefill_device) {
         if (parsed.name == "metal") {
             if (parse_device(*args.prefill_device, platform).name != parsed.name)
@@ -555,6 +612,8 @@ LaunchOptions resolve(const CommonArgs& args, const Match& match, const fs::path
     options.alias = args.alias.empty() ? match.registration->id : args.alias;
     options.context = args.context;
     options.strata_prefill = args.strata_prefill;
+    options.strata_workspace = args.strata_workspace;
+    options.strata_prefix_cache = args.strata_prefix_cache;
     options.strata_args = args.strata_args;
     options.ready_timeout = args.ready_timeout;
     options.strata_dir = locate_engine(args.strata_dir, executable);

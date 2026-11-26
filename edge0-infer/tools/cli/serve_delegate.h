@@ -113,6 +113,8 @@ struct LaunchOptions {
     int gpu = 0;
     std::optional<std::int64_t> context;
     std::optional<std::string> strata_prefill;  // explicit CUDA prompt chunk override; unset keeps the template
+    std::optional<std::string> strata_workspace;  // borrow or separate (separate requires a fixed chunk)
+    std::optional<std::string> strata_prefix_cache;  // off or auto; automatic long text boundary pinning
     std::map<std::string, std::string> model_options;  // validated and completed with defaults
     std::vector<std::string> strata_args;  // engine command-line words appended after the template's args
     double ready_timeout = 1800;
@@ -156,6 +158,7 @@ struct CommonArgs {
     std::map<std::string, std::string> model_options;
     std::optional<std::int64_t> context;
     std::optional<std::string> strata_prefill;
+    std::optional<std::string> strata_workspace, strata_prefix_cache;
     std::vector<std::string> strata_args;  // --strata-arg, in order
     double ready_timeout = 1800;
 };

@@ -96,6 +96,8 @@ The commands are those of the native chat (`/file`, `"""`, `/think on|off`, `/ne
 | `--model-option ple-io=` | `direct` (read the embedding table from disk as needed) or `ram` (load it into memory; to keep it locked there, raise the locked-memory limit, e.g. `ulimit -l unlimited`) | `direct` |
 | `--context` | tokens | 131072 (`32768` on macOS) |
 | `--strata-prefill` | CUDA only: `auto`, `auto:16384`, `auto:32768`, or a multiple of 256 in 256..32768 | launch template's setting |
+| `--strata-prefill-workspace` | CUDA only: `borrow` or `separate`; separate requires a fixed prefill chunk | launch template's setting |
+| `--strata-prefix-cache` | CUDA only: `off` or `auto`; auto pins long text before a short final user message | launch template's setting (off in released templates) |
 | `--strata-arg` | one word of edge0-strata's engine command line; repeat it for each word, e.g. `--strata-arg --pool-workers --strata-arg 24` | none |
 
 On Linux and Windows the model settings (automatic expert cache and prefill, speculative decoding, and int8 KV cache) are in `edge0-strata/edge0/models/edge0-145b.json`. On macOS the same settings, with the limits below, are in `edge0-145b-metal.json`. CPU worker count, PCIe mode and fraction, VRAM reserve, and KV residency use the engine's defaults unless given with `--strata-arg`. These options tune the engine for one machine.
@@ -103,6 +105,23 @@ On Linux and Windows the model settings (automatic expert cache and prefill, spe
 On CUDA, `--strata-prefill auto:16384` overrides the template's `--prefill` value without editing the model or engine configuration. `auto:N` raises the automatic planner's ceiling; it does not guarantee that every request uses N-token chunks. A fixed number requests that chunk size, subject to the engine's memory checks. The default remains unchanged. Larger chunks are a tuning choice, not a general speed guarantee. Metal rejects this option before starting the engine.
 
 Use [the isolated TTFT benchmark](../tools/bench_ttft.py) to compare configurations with identical synthetic inputs, no prefix reuse, and an idle model. See [the GB10 tuning guide](../../docs/benchmarks/gb10-prefill-tuning.md) for the measured configuration and regression checks.
+
+`--strata-prefill-workspace separate` reserves prompt buffers beside the expert cache. Pair it with a fixed
+`--strata-prefill N`: automatic prefill plus separate buffers would silently fall back to 2048 tokens in the engine,
+so the CLI rejects that combination. Separate buffers need more memory and can reduce expert-cache capacity on
+smaller devices; measure the result on the target machine.
+
+`--strata-prefix-cache auto` requires the Python server from the same checkout, not just a rebuilt CLI. It sets
+`auto_prefix_min_tokens=8192`: when a text request ends with a user message, the server considers all earlier messages
+as a shared prefix. It pins that boundary only when the prefix is at least 8192 tokens and the remaining suffix is
+at most 1024 tokens. Images and one-message prompts keep their usual cache behavior. An explicit `strata_prefix`
+takes priority; `strata_checkpoint: false` opts out of automatic pinning. Rendered prompt tokens are unchanged,
+and the engine still requires exact prefix matches. The existing bounded cache holds one pinned prefix per engine;
+switching documents can evict or park it. At least three prompt checkpoints are required.
+
+See [workspace and prefix measurements](../../docs/benchmarks/gb10-workspace-prefix.md) and
+[the prefix benchmark](../tools/bench_prefix_cache.py). Prefix-hit measurements and first reads of new documents
+are reported separately.
 
 For example:
 

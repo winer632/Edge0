@@ -811,6 +811,11 @@ def parameters(cli, root):
         assert tuned['args'].count('--prefill') == 1
         tuned = config_of(['--strata-prefill', '4096', '--context', '65536'])
         assert tuned['args'] == ['--pack', str(model), '--ple-io', 'direct', '--max-context', '65536', '--prefill', '4096']
+        tuned = config_of(['--strata-prefill', '16384', '--strata-prefill-workspace', 'separate',
+                           '--strata-prefix-cache', 'auto'])
+        assert tuned['auto_prefix_min_tokens'] == 8192
+        assert tuned['args'][-3:] == ['--prefill', '16384', '--no-prefill-borrow']
+        assert config_of(['--strata-prefix-cache', 'off'])['auto_prefix_min_tokens'] == 0
     assert Path(config['exe']) == engine / 'build' / ('strata.exe' if os.name == 'nt' else 'strata') and config['cwd'] == str(engine)
     if mac:
         config = config_of(['--device', 'metal', '--context', '8192', '--alias', 'big'])
@@ -850,6 +855,14 @@ def parameters(cli, root):
                                 capture_output=True, text=True, env=environment(record), timeout=60)
         assert result.returncode == 2 and '--strata-prefill must be' in result.stderr
         assert not record.exists(), 'invalid prefill option started an engine'
+    for extra in (['--strata-prefill-workspace', 'separate'],
+                  ['--strata-prefill', 'auto:32768', '--strata-prefill-workspace', 'separate'],
+                  ['--strata-prefix-cache', 'auto', '--strata-arg', '--prompt-cache', '--strata-arg', '0'],
+                  ['--strata-prefill-workspace', 'invalid'], ['--strata-prefix-cache', 'invalid']):
+        record = root / ('o-invalid-cache-' + str(len(extra)) + '-' + extra[-1].replace(':', '-'))
+        result = subprocess.run([str(cli), 'serve', '--model', str(model), *strata_args(engine), *extra],
+                                capture_output=True, text=True, env=environment(record), timeout=60)
+        assert result.returncode == 2 and not record.exists(), (extra, result.stderr)
     print('PASS parameters: devices, model options, context, alias and validated prefill override; other options rejected first')
 
 

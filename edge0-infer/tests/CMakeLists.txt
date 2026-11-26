@@ -901,6 +901,8 @@ moe_add_test(NAME moe_test_fake_strata LEVEL L1 COMMAND ${moe_python}
     "${PROJECT_SOURCE_DIR}/tests/integration/fake_strata.py" --self-test)
 moe_add_test(NAME moe_test_bench_ttft LEVEL L1 COMMAND ${moe_python}
     "${PROJECT_SOURCE_DIR}/tests/integration/bench_ttft_test.py")
+moe_add_test(NAME moe_test_bench_prefix_cache LEVEL L1 COMMAND ${moe_python}
+    "${PROJECT_SOURCE_DIR}/tests/integration/bench_prefix_cache_test.py")
 set_tests_properties(moe_test_fake_strata PROPERTIES TIMEOUT 120)  # it takes seconds; never hold CI for an hour
 if(MOE_BUILD_CLI)
     add_executable(moe_test_strata_registry unit/cli/strata_registry_test.cpp

@@ -28,7 +28,7 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def isolation_errors(before, after, sample, target, output_tokens):
+def isolation_errors(before, after, sample, target, output_tokens, *, allow_prefix_reuse=False):
     errors = []
     delta = after['totals']['requests'] - before['totals']['requests']
     if before.get('current') is not None or after.get('current') is not None:
@@ -48,7 +48,8 @@ def isolation_errors(before, after, sample, target, output_tokens):
     cached = sample['usage'].get('prompt_tokens_details', {}).get('cached_tokens')
     if cached is None:
         cached = sample['timings'].get('cache_n')
-    if cached != 0:
+    if (not isinstance(cached, int) or isinstance(cached, bool) or cached < 0 or
+            (not allow_prefix_reuse and cached != 0)):
         errors.append('prefix reuse is nonzero or unavailable')
     if sample['usage']['completion_tokens'] != output_tokens:
         errors.append('output token count mismatch')
@@ -95,10 +96,12 @@ class Client:
             time.sleep(0.5)
         raise BenchmarkError('timed out waiting for an idle model')
 
-    def chat(self, messages, output_tokens):
+    def chat(self, messages, output_tokens, *, strata_prefix=None, on_content=None):
         body = {'model': self.model, 'messages': messages, 'stream': True,
             'stream_options': {'include_usage': True}, 'max_tokens': output_tokens,
             'temperature': 0, 'chat_template_kwargs': {'enable_thinking': False}}
+        if strata_prefix is not None:
+            body['strata_prefix'] = strata_prefix
         start = time.perf_counter()
         first, usage, timings, finish, complete = None, None, None, None, False
         with self.http.open(self.request('/v1/chat/completions', body), timeout=self.timeout) as response:
@@ -118,6 +121,8 @@ class Client:
                         raise BenchmarkError('thinking was not disabled')
                     if delta.get('content') and first is None:
                         first = time.perf_counter() - start
+                    if delta.get('content') and on_content is not None:
+                        on_content(delta['content'])
                     finish = choice.get('finish_reason') or finish
                 usage = event.get('usage') or usage
                 timings = event.get('timings') or timings
